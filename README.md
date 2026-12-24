@@ -1,58 +1,74 @@
 # OnePass
 
-Single-pass drone video → georeferenced, **metrically checkable** 3D (SIH26158 / NTRO).
+![Brighton Beach metric mesh reconstructed on CPU from `data/brighton`](docs/images/brighton-reconstruction.png)
 
-The dashboard builds a metric model you can measure. A known length on that model — not a pretty picture — is what this problem is judged on. The viewport can also show a neural render of the same scene, but that render is appearance only. It lives in the same metres as the GPS cloud and does not replace the length check.
+*CPU photogrammetry result from the bundled [Brighton Beach](data/brighton) sample (18 nadir frames + GPS). Mesh in ENU metres — not a stock render.*
 
-## What runs here
+## Overview
 
-- **Proxy mission** (no upload): South Delhi synthetic flyby of a building whose north eave is **20.0 m**. It has no photographs, so it does not train a Gaussian splat.
-- **Upload**: 1080p/4K clip + telemetry CSV. Classical photogrammetry always runs on the CPU. **VGGT** runs on CUDA when the official package is installed. **COLMAP** sparse points are fused when `colmap` is on PATH. **Gaussian splatting** then trains on that GPS-aligned cloud when CUDA and `gsplat` are installed.
-- Viewport: **Points**, **Mesh**, and **Neural**. Neural loads `/jobs/{id}/splat.ply` after training. **Occlusion** recolours the mesh by what the cameras actually saw. Measure still uses the metric cloud.
-- **Spatial layer** (after a mesh exists): an occlusion map and faultlines, a ground agent that plans a path on that surface, and metric Chisel blocks (road, facade, ground, fill). These inspect and constrain the GPS mesh. They do not generate new geometry, so a measured length does not move.
-- GPU laptop (RTX 5070 Ti): [docs/gpu-colmap.md](docs/gpu-colmap.md)
-- Export: georeferenced cloud (`/jobs/{id}/cloud.ply`), the surface (`/jobs/{id}/mesh.ply`), the occlusion map (`/jobs/{id}/spatial.json`), and, after training, the neural splat (`/jobs/{id}/splat.ply`).
+OnePass turns a **single drone video pass** plus telemetry into a georeferenced, **metrically checkable** 3D model (SIH26158 / NTRO).
 
-## Run locally
+Classical photogrammetry (SIFT → SfM → bundle adjustment → GPS Umeyama alignment → dense MVS → height-map mesh) always runs on CPU. Optional CUDA stages add **VGGT**, **COLMAP** fusion, and **3D Gaussian Splatting** for neural appearance — without moving the metric cloud that measurement uses.
 
-Need Python 3.11+, Node 20+, FFmpeg. COLMAP, CUDA+VGGT, and CUDA+gsplat are extra — see [docs/gpu-colmap.md](docs/gpu-colmap.md).
+| Stage | What you get |
+|---|---|
+| Metric cloud + mesh | ENU metres, exportable `cloud.ply` / `mesh.ply`, length check in the UI |
+| Occlusion / spatial layer | Seen vs blind faces, ground path planning, Chisel blocks |
+| Neural (optional GPU) | `splat.ply` for interactive novel views in the same metres |
+
+Built with Python/FastAPI, OpenCV, SciPy, Open3D, Next.js/Three.js, and optional `gsplat` / VGGT / COLMAP. License: [MIT](LICENSE).
+
+## Reproduce
+
+**Needs:** Python 3.11+, Node 20+, FFmpeg. GPU extras are optional — see [docs/gpu-colmap.md](docs/gpu-colmap.md).
 
 ```bash
+git clone https://github.com/AndrewPrakash1/drone-video-3d.git
+cd drone-video-3d
+
 python3 -m pip install -r backend/requirements.txt
 python3 -c "from backend.app.demo_scene import write_demo_files; from pathlib import Path; write_demo_files(Path('data/demo'))"
 
-# terminal 1
-python3 -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8765 --app-dir /workspace
-# if you launched from repo root:
-cd /workspace && PYTHONPATH=. python3 -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8765
+# terminal 1 — API (from repo root)
+PYTHONPATH=. python3 -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8765
 
-# terminal 2
+# terminal 2 — dashboard
 cd frontend
 npm install
 cp -a node_modules/cesium/Build/Cesium/. public/cesium/
 npm run dev -- --port 43123 --hostname 0.0.0.0
 ```
 
-Open http://127.0.0.1:43123 — **Run proxy mission**, then **Measure** the two violet eave markers. You should see ~20 m and PASS within 1 m / 5%.
+Open http://127.0.0.1:43123 and pick one:
 
-### Neural render (NVIDIA GPU)
+1. **Proxy mission** — synthetic South Delhi building with a known **20.0 m** north eave. Click **Measure**, then the two violet markers → expect ~20 m and PASS within 1 m / 5%. (No photographs, so no Gaussian training.)
+2. **Brighton sample** — real shoreline survey in `data/brighton/` (`flight.mp4` + `telemetry.csv`). Trigger via the UI or `POST /jobs/brighton`. CPU reconstruction produces the metric cloud/mesh (preview above).
 
-Gaussian training is a CUDA stage. Install the PyTorch CUDA wheel from [docs/gpu-colmap.md](docs/gpu-colmap.md), then:
+### Upload your own clip
 
-```bash
-pip install -r backend/requirements-splat.txt
-```
-
-Upload a real clip. The photogrammetry card shows **Gaussian splatting** for about 7,000 steps. When it finishes, switch the viewport to **Neural**. Without an NVIDIA GPU or without `gsplat`, that stage is skipped and Points / Mesh stay available. An Apple GPU and the AMD Radeon 610M cannot run the CUDA rasterizer.
-
-### Telemetry CSV
+Send 1080p/4K video + telemetry CSV (`timestamp` in seconds matching the video):
 
 ```
 timestamp,lat,lon,alt,heading,speed,hdop,rtk
 0.0,28.5448,77.1924,294.0,88.0,12.4,0.9,0
 ```
 
-`timestamp` must match video time in seconds.
+### Neural render (NVIDIA GPU)
+
+```bash
+pip install -r backend/requirements-splat.txt   # after the PyTorch CUDA wheel in docs/gpu-colmap.md
+```
+
+Upload a real clip. After ~7,000 training steps, switch the viewport to **Neural**. Without CUDA/`gsplat`, Points and Mesh still work.
+
+## What runs here
+
+- **Proxy mission** (no upload): South Delhi synthetic flyby of a building whose north eave is **20.0 m**. It has no photographs, so it does not train a Gaussian splat.
+- **Upload / Brighton**: Classical photogrammetry always runs on the CPU. **VGGT** runs on CUDA when the official package is installed. **COLMAP** sparse points are fused when `colmap` is on PATH. **Gaussian splatting** then trains on that GPS-aligned cloud when CUDA and `gsplat` are installed.
+- Viewport: **Points**, **Mesh**, and **Neural**. Neural loads `/jobs/{id}/splat.ply` after training. **Occlusion** recolours the mesh by what the cameras actually saw. Measure still uses the metric cloud.
+- **Spatial layer** (after a mesh exists): an occlusion map and faultlines, a ground agent that plans a path on that surface, and metric Chisel blocks (road, facade, ground, fill). These inspect and constrain the GPS mesh. They do not generate new geometry, so a measured length does not move.
+- GPU laptop (RTX 5070 Ti): [docs/gpu-colmap.md](docs/gpu-colmap.md)
+- Export: georeferenced cloud (`/jobs/{id}/cloud.ply`), the surface (`/jobs/{id}/mesh.ply`), the occlusion map (`/jobs/{id}/spatial.json`), and, after training, the neural splat (`/jobs/{id}/splat.ply`).
 
 ## How the pieces fit
 
